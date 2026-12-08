@@ -10,3 +10,12 @@ the ETK build procedure!
 
 See https://kadath.obspm.fr/fuka/ for manual installation instructions to do so  
 Once compiled, you need to set KADATH_DIR in your OptionList (e.g. KADATH_DIR = ${HOME_KADATH})  
+
+The library is used for importing initial data only, so it is built as an exporter-only library
+(FUKA 3.0 or later, `cmake -DKADATH_EXPORTER_ONLY=ON`): no Newton solver, hence no MPI, ScaLAPACK or
+MUMPS; it needs LAPACK/BLAS, FFTW3, GSL and the Boost headers, which the thorn takes from the ETK
+build (LAPACK, BLAS, FFTW3, GSL, BOOST thorns). Such a library uses plain new/delete instead of
+Kadath's memory pools (DEFAULT_KAD_MEM), which the multi-threaded KadathImporter readers need.
+The thorn passes DEFAULT_KAD_MEM to every thorn that requires Kadath. A library given through
+KADATH_DIR must have it as well (build it with `-DKADATH_EXPORTER_ONLY=ON`); one built with the
+memory pools stops the configuration with an error.
