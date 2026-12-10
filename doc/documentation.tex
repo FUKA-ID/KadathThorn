@@ -139,9 +139,20 @@ a temporary build location to build the FUKA library.
 
 It is important to note:
 \begin{itemize}
-    \item The elliptic solver and the initial data codes are not compiled in this procedure
+    \item The library is built for exporting initial data only (FUKA 3.0 or later,
+    \texttt{cmake -DKADATH\_EXPORTER\_ONLY=ON}): the elliptic solver and the initial data codes are not compiled,
+    and neither MPI, ScaLAPACK nor MUMPS is needed. LAPACK/BLAS, FFTW3, GSL and the Boost headers are taken from the
+    ETK build.
     \item Once the build procedure is finished, only the static library and equations of state are retained
 \end{itemize}
+
+\subsection*{Memory allocator}
+The KadathImporter readers interpolate on several OpenMP threads. This needs FUKA's \texttt{DEFAULT\_KAD\_MEM}
+(plain new/delete instead of Kadath's memory pools), defined both for the library and for every thorn that includes
+the FUKA headers. An exporter-only library has it, and the thorn passes it to every thorn requiring
+Kadath. A library given through \texttt{KADATH\_DIR} must have been built with
+\texttt{-DKADATH\_EXPORTER\_ONLY=ON} as well; a library built with the memory pools stops the configuration
+with an error.
 
 \section{Using This Thorn}
 This thorn is not used other than to ensure the FUKA library is available for the KadathImporter thorn

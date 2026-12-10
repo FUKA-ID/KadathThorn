@@ -11,70 +11,27 @@ fi
 set -e                          # Abort on errors
 
 # SRCDIR = KadathThorn/src
-SRCDIR="$(dirname $0)"
+SRCDIR="$(cd "$(dirname $0)"; pwd -P)"
 echo "KadathThorn - BUILD srcdir: ${SRCDIR}"
-pushd ${SRCDIR}
 NAME=fuka
-
-echo "KadathThorn: Configuring..."
-# Change to directory containing the FUKA repo
-cd ${NAME}
-
-BASEDIR_ABS=`cd ../; pwd -P`
-pushd ${BASEDIR_ABS}
-# Set locations
 THORN=KadathThorn
 
-export HOME_KADATH=${SRCDIR}/${NAME}
-
-# KADATH is built using cmake
-# Local settings are stored in $HOME_KADATH/Cmake/CMakeLocal.cmake
-# Here we generate our own CMakeLocal.cmake using build variables
-# that should be populated by the user or the ETK builder
-#
-# If this is not robust, this can be commented out and the user set
-# their own CMakeLocal.cmake file...or just build FUKA separately
-rm ${HOME_KADATH}/Cmake/CMakeLocal.cmake
-cat > ${HOME_KADATH}/Cmake/CMakeLocal.cmake <<EOF
-set (GSL_LIBRARIES ${GSL_LIBS})
-set (SCALAPACK_LIBRARIES ${LAPACK_LIBS})
-set (FFTW_LIBRARIES ${FFTW3_LIBS})
-set (BLAS_LIBRARIES ${BLAS_LIBS})
-
-EOF
-# FUKA's CMake does not search for Boost (or the other libraries) itself: it
-# only sees what is on the compiler's default include path. Forward the
-# include/library directories Cactus already resolved for the thorns this
-# thorn REQUIRES, so a Boost/GSL/FFTW3 living under a non-system prefix
-# (a site "externals" tree, or one built by the ExternalLibraries thorns)
-# is found by the nested CMake build too.
-for dirs in "${BOOST_INC_DIRS}" "${GSL_INC_DIRS}" "${FFTW3_INC_DIRS}" "${LAPACK_INC_DIRS}" "${BLAS_INC_DIRS}"; do
-    if [ -n "${dirs}" ]; then
-        echo "include_directories(${dirs})" >> ${HOME_KADATH}/Cmake/CMakeLocal.cmake
-    fi
-done
-for dirs in "${BOOST_LIB_DIRS}" "${GSL_LIB_DIRS}" "${FFTW3_LIB_DIRS}" "${LAPACK_LIB_DIRS}" "${BLAS_LIB_DIRS}"; do
-    if [ -n "${dirs}" ]; then
-        echo "link_directories(${dirs})" >> ${HOME_KADATH}/Cmake/CMakeLocal.cmake
-    fi
-done
-
-# Maybe this should only be for verbose/debug?
-echo "KadathThorn: CMAKELIST is"
-cat ${HOME_KADATH}/Cmake/CMakeLocal.cmake
-
-# Move to build directory holding CMakeLists.txt
-cd ${HOME_KADATH}/build_release
-
-# We only are concerned with importing initial data, not solving initial data
-# Here we remove the do_newton from the list of compiled files to avoid
-# all of its dependencies (SCALAPACK, etc)
-sed -i -e  '/newton/d' CMakeLists.txt
-
-# Ensure this macro is defined at build time to enable multi-threaded importers
-sed -i -E 's%// #define DEFAULT_KAD_MEM%#define DEFAULT_KAD_MEM%' ${HOME_KADATH}/include/memory.hpp
-
-cd ../../
+# Link items for cmake from Cactus variables: -L<dir> for every library directory, then every library, bare names
+# as -l<name>; full paths and linker flags (e.g. -Wl,--start-group) are kept as they are.
+# usage: link_items "<library directories>" "<libraries>"
+link_items() {
+    local items="" dir lib
+    for dir in $1; do
+        items="${items};-L${dir}"
+    done
+    for lib in $2; do
+        case "${lib}" in
+            -*|/*) items="${items};${lib}" ;;
+            *)     items="${items};-l${lib}" ;;
+        esac
+    done
+    echo "${items#;}"
+}
 
 # Setup temporary build and final installation directories
 BUILD_DIR=${SCRATCH_BUILD}/build/${THORN}
@@ -110,18 +67,56 @@ cp -LR ${SRCDIR}/${NAME} ./
 
 export HOME_KADATH=${BUILD_DIR}/${NAME}
 
+echo "KadathThorn: Configuring..."
+# KADATH is built using cmake. Local settings are read from $HOME_KADATH/Cmake/CMakeLocal.cmake; the copy gets one
+# with the libraries found by the ETK builder. Only the exporters are needed to import initial data, so the library
+# is built with KADATH_EXPORTER_ONLY: no Newton solver and so no MPI, ScaLAPACK or MUMPS; it needs LAPACK/BLAS,
+# FFTW3, GSL and the Boost headers. The library and every code built against it get DEFAULT_KAD_MEM (plain new/delete
+# instead of Kadath's memory pools), which the multi-threaded readers of KadathImporter need.
+{
+    echo "set (GSL_LIBRARIES \"$(link_items "${GSL_LIB_DIRS}" "${GSL_LIBS}")\")"
+    echo "set (FFTW_LIBRARIES \"$(link_items "${FFTW3_LIB_DIRS}" "${FFTW3_LIBS}")\")"
+    echo "set (LAPACK_LIBRARIES \"$(link_items "${LAPACK_LIB_DIRS} ${BLAS_LIB_DIRS}" "${LAPACK_LIBS} ${BLAS_LIBS}")\")"
+    # include directories only when Cactus has them (else cmake searches next to the libraries)
+    [ -n "${GSL_INC_DIRS}" ] && echo "set (GSL_INCLUDE_DIR \"${GSL_INC_DIRS%% *}\")"
+    [ -n "${FFTW3_INC_DIRS}" ] && echo "set (FFTW_INCLUDES \"$(echo ${FFTW3_INC_DIRS} | tr ' ' ';')\")"
+    [ -n "${BOOST_DIR}" ] && echo "set (BOOST_ROOT \"${BOOST_DIR}\")"
+    [ -n "${BOOST_INC_DIRS}" ] && echo "set (Boost_INCLUDE_DIR \"${BOOST_INC_DIRS%% *}\")"
+    # every include directory Cactus resolved for the libraries this thorn REQUIRES, so a Boost/GSL/FFTW3 under a
+    # non-system prefix (a site tree, or one built by the ExternalLibraries thorns) is found by the nested build too
+    for dirs in "${BOOST_INC_DIRS}" "${GSL_INC_DIRS}" "${FFTW3_INC_DIRS}" "${LAPACK_INC_DIRS}" "${BLAS_INC_DIRS}"; do
+        [ -n "${dirs}" ] && echo "include_directories(${dirs})"
+    done
+    true
+} > ${HOME_KADATH}/Cmake/CMakeLocal.cmake
+
+# Maybe this should only be for verbose/debug?
+echo "KadathThorn: CMakeLocal.cmake is"
+cat ${HOME_KADATH}/Cmake/CMakeLocal.cmake
+
 # Move to build directory holding CMakeLists.txt
 cd ${HOME_KADATH}/build_release
 # Make build directory to store build files from CMake and make
 mkdir -p build
 cd build
 
-# Generate Makefile based on CMakeLocal.cmake settings
-cmake -DPAR_VERSION=ON -DCMAKE_BUILD_TYPE=Release ..
+# Generate Makefile based on CMakeLocal.cmake settings, with the compilers of Cactus
+cmake ${CC:+-DCMAKE_C_COMPILER="${CC}"} ${CXX:+-DCMAKE_CXX_COMPILER="${CXX}"} -DCMAKE_BUILD_TYPE=Release \
+      -DKADATH_EXPORTER_ONLY=ON ..
 
 echo "KadathThorn: Building Frankfurt University/KADATH library..."
 # Compile and build library $HOME_KADATH/lib/libkadath.a
 ${MAKE}
+
+# detect.sh has given DEFAULT_KAD_MEM to the thorns requiring Kadath: the library must have it too. A FUKA release
+# without the exporter-only build (before 3.0) ignores the option and builds a library with memory pools.
+if ! grep -q "KADATH_BUILT_KADATH_EXPORTER_ONLY ON" ${HOME_KADATH}/lib/cmake/Kadath/KadathBuild-release.cmake \
+        2> /dev/null; then
+    echo "KadathThorn: ERROR: ${SRCDIR}/${NAME} did not build an exporter-only library (DEFAULT_KAD_MEM)."
+    echo "KadathThorn: FUKA 3.0 or later is needed to build it with the thorn; or build FUKA yourself and set KADATH_DIR."
+    echo "KadathThorn: With FUKA 2.x: build it yourself with cmake -DCMAKE_CXX_FLAGS=-DDEFAULT_KAD_MEM and set KADATH_DIR to it."
+    exit 1
+fi
 
 echo "KadathThorn: Installing Frankfurt University/KADATH library..."
 mv ${BUILD_DIR}/${NAME}/lib ${INSTALL_DIR}
@@ -132,9 +127,6 @@ ln -s ${SRCDIR}/${NAME}/include ${INSTALL_DIR}/
 
 echo "KadathThorn: Set environment variable HOME_KADATH to ${INSTALL_DIR} in job submissions"
 echo "KadathThorn: To use FUKA's built-in equations of state"
-
-# This could be useful later
-# mv ${BUILD_DIR}/${NAME}/include        ${INSTALL_DIR}/
 
 popd
 echo "KadathThorn: Cleaning up..."
